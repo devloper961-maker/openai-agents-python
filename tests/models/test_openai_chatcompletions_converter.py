@@ -43,6 +43,7 @@ from openai.types.responses import (
     ResponseOutputMessage,
     ResponseOutputRefusal,
     ResponseOutputText,
+    ResponseReasoningItem,
 )
 from openai.types.responses.response_input_item_param import FunctionCallOutput
 
@@ -1056,3 +1057,37 @@ def test_assistant_messages_in_history():
     assert messages[1]["content"] == "Hello?"
     assert messages[2]["role"] == "user"
     assert messages[2]["content"] == "What was my Name?"
+
+
+def test_reasoning_item_with_non_dict_provider_data_does_not_crash():
+    """Persisted reasoning items may carry `provider_data: None` or another non-dict value."""
+    messages = Converter.items_to_messages(
+        [
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [],
+                "provider_data": None,
+            }
+        ],
+        model="gpt-4o",
+    )
+    assert messages == []
+
+
+def test_reasoning_item_with_null_content_does_not_crash():
+    """ResponseReasoningItem.model_dump() emits content=None when no content was set."""
+    dumped = ResponseReasoningItem(id="rs_1", summary=[], type="reasoning").model_dump()
+    messages = Converter.items_to_messages(
+        [
+            {
+                **dumped,
+                "provider_data": {
+                    "model": "test-model",
+                    "_chat_completions_reasoning_field": "reasoning",
+                },
+            }
+        ],
+        model="test-model",
+    )
+    assert messages == []
