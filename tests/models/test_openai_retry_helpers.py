@@ -83,6 +83,28 @@ def test_parse_retry_after_numeric_and_http_date() -> None:
     assert _parse_retry_after("definitely not a date") is None
 
 
+def test_parse_retry_after_rejects_non_finite_and_absurd_values() -> None:
+    for value in ("inf", "-inf", "Infinity", "1e999", "nan", "1e300", "120001"):
+        assert _parse_retry_after(value) is None, value
+        assert _parse_retry_after_ms(value) is None, value
+
+    assert _parse_retry_after("120") == 120.0
+    assert _parse_retry_after_ms("120000") == 120.0
+
+
+def test_parse_retry_after_caps_far_future_http_date() -> None:
+    future = datetime.now(timezone.utc) + timedelta(seconds=200)
+    assert _parse_retry_after(format_datetime(future)) is None
+
+
+def test_get_retry_after_rejects_absurd_headers() -> None:
+    error = _HeaderError("429", headers={"retry-after": "1e300"})
+    assert get_retry_after(error) is None
+
+    error = _HeaderError("429", headers={"retry-after-ms": "120001"})
+    assert get_retry_after(error) is None
+
+
 def test_get_retry_after_preserves_outer_exception_precedence() -> None:
     outer = _HeaderError("wrapped", headers={"retry-after": "2"})
     outer.__cause__ = _HeaderError("provider", headers={"retry-after-ms": "1500"})

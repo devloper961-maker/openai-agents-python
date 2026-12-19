@@ -12,6 +12,10 @@ from openai import APIStatusError
 
 from .._httpx_compat import is_legacy_httpx_instance
 
+# Mirrors the OpenAI client's retry-after ceiling so the runner never sleeps
+# longer than the client would. Non-finite or absurd hints fall back to backoff.
+MAX_RETRY_AFTER_DELAY = 120.0
+
 
 def iter_error_chain(error: Exception, *, include_context: bool = True) -> Iterator[Exception]:
     """Follow explicit causes and optionally the implicit context of an enclosing handler."""
@@ -65,7 +69,7 @@ def parse_retry_after_ms(value: str | None) -> float | None:
         parsed = float(value) / 1000.0
     except ValueError:
         return None
-    return parsed if parsed >= 0 else None
+    return parsed if 0 <= parsed <= MAX_RETRY_AFTER_DELAY else None
 
 
 def parse_retry_after_value(value: str | None) -> float | None:
@@ -77,13 +81,14 @@ def parse_retry_after_value(value: str | None) -> float | None:
     except ValueError:
         parsed = None
     if parsed is not None:
-        return parsed if parsed >= 0 else None
+        return parsed if 0 <= parsed <= MAX_RETRY_AFTER_DELAY else None
 
     try:
         retry_datetime = parsedate_to_datetime(value)
     except (TypeError, ValueError, IndexError):
         return None
-    return max(retry_datetime.timestamp() - time.time(), 0.0)
+    retry_after = max(retry_datetime.timestamp() - time.time(), 0.0)
+    return retry_after if retry_after <= MAX_RETRY_AFTER_DELAY else None
 
 
 def get_retry_after(error: Exception) -> float | None:
