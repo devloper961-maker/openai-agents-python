@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -12,8 +13,10 @@ from openai import APIStatusError
 
 from .._httpx_compat import is_legacy_httpx_instance
 
-# Mirrors the OpenAI client's retry-after ceiling so the runner never sleeps
-# longer than the client would. Non-finite or absurd hints fall back to backoff.
+# Matches the OpenAI client's ceiling for server-directed Retry-After delays.
+# The runner retry path ignores hints above this ceiling and falls back to the
+# configured backoff. The parsers keep finite values raw so other callers (such
+# as the tracing exporter) can apply their own bounds.
 MAX_RETRY_AFTER_DELAY = 120.0
 
 
@@ -69,7 +72,7 @@ def parse_retry_after_ms(value: str | None) -> float | None:
         parsed = float(value) / 1000.0
     except ValueError:
         return None
-    return parsed if 0 <= parsed <= MAX_RETRY_AFTER_DELAY else None
+    return parsed if math.isfinite(parsed) and parsed >= 0 else None
 
 
 def parse_retry_after_value(value: str | None) -> float | None:
@@ -81,24 +84,24 @@ def parse_retry_after_value(value: str | None) -> float | None:
     except ValueError:
         parsed = None
     if parsed is not None:
-        return parsed if 0 <= parsed <= MAX_RETRY_AFTER_DELAY else None
+        return parsed if math.isfinite(parsed) and parsed >= 0 else None
 
     try:
         retry_datetime = parsedate_to_datetime(value)
     except (TypeError, ValueError, IndexError):
         return None
     retry_after = max(retry_datetime.timestamp() - time.time(), 0.0)
-    return retry_after if retry_after <= MAX_RETRY_AFTER_DELAY else None
+    return retry_after if math.isfinite(retry_after) else None
 
 
 def get_retry_after(error: Exception) -> float | None:
     for candidate in iter_error_chain(error):
         retry_after = parse_retry_after_ms(_get_candidate_header(candidate, "retry-after-ms"))
-        if retry_after is not None:
+        if retry_after is not None and retry_after <= MAX_RETRY_AFTER_DELAY:
             return retry_after
 
         retry_after = parse_retry_after_value(_get_candidate_header(candidate, "retry-after"))
-        if retry_after is not None:
+        if retry_after is not None and retry_after <= MAX_RETRY_AFTER_DELAY:
             return retry_after
     return None
 

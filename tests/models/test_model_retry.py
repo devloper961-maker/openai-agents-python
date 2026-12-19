@@ -1428,6 +1428,115 @@ async def test_get_response_with_retry_honors_explicit_none_retry_after_override
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"retry-after": "inf"},
+        {"retry-after": "Infinity"},
+        {"retry-after": "1e999"},
+        {"retry-after": "1e300"},
+        {"retry-after": "600"},
+        {"retry-after-ms": "Infinity"},
+    ],
+)
+async def test_get_response_with_retry_ignores_oversized_or_non_finite_retry_after(
+    monkeypatch, headers: dict[str, str]
+) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    async def rewind() -> None:
+        return None
+
+    async def get_response() -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            request = httpx2.Request("POST", "https://example.com")
+            response = httpx2.Response(
+                429,
+                request=request,
+                headers=headers,
+                json={"error": {"code": "rate_limit", "message": "rate_limit"}},
+            )
+            raise APIStatusError(
+                "rate_limit",
+                response=response,
+                body={"error": {"code": "rate_limit", "message": "rate_limit"}},
+            )
+        return ModelResponse(
+            output=[get_text_message("ok")],
+            usage=Usage(requests=1),
+            response_id="resp_retry_after_capped",
+        )
+
+    result = await get_response_with_retry(
+        get_response=get_response,
+        rewind=rewind,
+        retry_settings=ModelRetrySettings(
+            max_retries=2,
+            backoff=ModelRetryBackoffSettings(initial_delay=0.25, jitter=False),
+            policy=retry_policies.http_status([429]),
+        ),
+        get_retry_advice=get_openai_retry_advice,
+        previous_response_id=None,
+        conversation_id=None,
+    )
+
+    assert calls == 3
+    assert sleeps == [0.25, 0.5]
+    assert result.response_id == "resp_retry_after_capped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [{"retry-after": "inf"}, {"retry-after": "600"}])
+async def test_retry_after_policy_declines_unbounded_hints(
+    headers: dict[str, str],
+) -> None:
+    calls = 0
+
+    async def rewind() -> None:
+        raise AssertionError("Unbounded retry-after hints should not trigger a retry")
+
+    async def get_response() -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        request = httpx2.Request("POST", "https://example.com")
+        response = httpx2.Response(
+            429,
+            request=request,
+            headers=headers,
+            json={"error": {"code": "rate_limit", "message": "rate_limit"}},
+        )
+        raise APIStatusError(
+            "rate_limit",
+            response=response,
+            body={"error": {"code": "rate_limit", "message": "rate_limit"}},
+        )
+
+    with pytest.raises(APIStatusError):
+        await get_response_with_retry(
+            get_response=get_response,
+            rewind=rewind,
+            retry_settings=ModelRetrySettings(
+                max_retries=2,
+                backoff=ModelRetryBackoffSettings(initial_delay=0.25, jitter=False),
+                policy=retry_policies.retry_after(),
+            ),
+            get_retry_advice=get_openai_retry_advice,
+            previous_response_id=None,
+            conversation_id=None,
+        )
+
+    assert calls == 1
+
+
+@pytest.mark.asyncio
 async def test_get_response_with_retry_preserves_conversation_locked_compatibility(
     monkeypatch,
 ) -> None:

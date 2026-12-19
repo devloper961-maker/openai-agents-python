@@ -83,26 +83,56 @@ def test_parse_retry_after_numeric_and_http_date() -> None:
     assert _parse_retry_after("definitely not a date") is None
 
 
-def test_parse_retry_after_rejects_non_finite_and_absurd_values() -> None:
-    for value in ("inf", "-inf", "Infinity", "1e999", "nan", "1e300", "120001"):
+def test_parse_retry_after_rejects_non_finite_values() -> None:
+    for value in ("inf", "+inf", "-inf", "Infinity", "+Infinity", "-Infinity", "1e999", "nan"):
         assert _parse_retry_after(value) is None, value
         assert _parse_retry_after_ms(value) is None, value
 
+    # Finite hints stay raw in the parsers; callers decide how to bound them.
     assert _parse_retry_after("120") == 120.0
+    assert _parse_retry_after("600") == 600.0
+    assert _parse_retry_after("1e300") == 1e300
     assert _parse_retry_after_ms("120000") == 120.0
+    assert _parse_retry_after_ms("600000") == 600.0
 
 
-def test_parse_retry_after_caps_far_future_http_date() -> None:
+def test_get_retry_after_ignores_hints_above_client_ceiling() -> None:
+    for headers in (
+        {"retry-after": "120.001"},
+        {"retry-after": "600"},
+        {"retry-after": "1e300"},
+        {"retry-after": "120001"},
+        {"retry-after-ms": "120001"},
+        {"retry-after-ms": "1e300"},
+    ):
+        assert get_retry_after(_HeaderError("429", headers=headers)) is None, headers
+
     future = datetime.now(timezone.utc) + timedelta(seconds=200)
-    assert _parse_retry_after(format_datetime(future)) is None
+    assert (
+        get_retry_after(_HeaderError("429", headers={"retry-after": format_datetime(future)}))
+        is None
+    )
 
 
-def test_get_retry_after_rejects_absurd_headers() -> None:
-    error = _HeaderError("429", headers={"retry-after": "1e300"})
-    assert get_retry_after(error) is None
+def test_get_retry_after_accepts_hints_at_client_ceiling() -> None:
+    assert get_retry_after(_HeaderError("429", headers={"retry-after": "120"})) == 120.0
+    assert get_retry_after(_HeaderError("429", headers={"retry-after-ms": "120000"})) == 120.0
 
-    error = _HeaderError("429", headers={"retry-after-ms": "120001"})
-    assert get_retry_after(error) is None
+
+def test_get_retry_after_rejects_non_finite_headers() -> None:
+    for headers in (
+        {"retry-after": "inf"},
+        {"retry-after": "1e999"},
+        {"retry-after-ms": "Infinity"},
+    ):
+        assert get_retry_after(_HeaderError("429", headers=headers)) is None, headers
+
+
+def test_get_retry_after_falls_back_to_cause_when_hint_exceeds_ceiling() -> None:
+    outer = _HeaderError("wrapped", headers={"retry-after": "600"})
+    outer.__cause__ = _HeaderError("provider", headers={"retry-after-ms": "1500"})
+
+    assert get_retry_after(outer) == 1.5
 
 
 def test_get_retry_after_preserves_outer_exception_precedence() -> None:
